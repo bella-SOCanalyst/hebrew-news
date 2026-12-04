@@ -82,5 +82,39 @@ class AudioNameTest(unittest.TestCase):
         self.assertEqual(len(audio_name("שלום")), 16)
 
 
+class HeadlinesRetryTest(unittest.TestCase):
+    RSS = "<rss><channel><item><title>כותרת - מקור</title><link>http://x</link><source>מקור</source></item></channel></rss>"
+
+    def test_retries_after_503_then_succeeds(self):
+        calls = []
+
+        def fake_http(url, *a, **k):
+            calls.append(url)
+            if len(calls) < 5:  # две полные попытки (по два адреса) отказ, дальше — ответ
+                raise RuntimeError("HTTP 503 https://news.google.com — Sorry")
+            return self.RSS.encode("utf-8")
+
+        old_http, old_sleep, old_waits = p.http, p.time.sleep, p.RSS_WAITS
+        p.http, p.time.sleep, p.RSS_WAITS = fake_http, lambda s: None, (1, 1, 1)
+        try:
+            items = p.headlines("NATION")
+        finally:
+            p.http, p.time.sleep, p.RSS_WAITS = old_http, old_sleep, old_waits
+        self.assertEqual(items[0]["title"], "כותרת")
+        self.assertEqual(len(calls), 5)
+
+    def test_gives_up_after_all_attempts(self):
+        def fake_http(url, *a, **k):
+            raise RuntimeError("HTTP 503")
+
+        old_http, old_sleep, old_waits = p.http, p.time.sleep, p.RSS_WAITS
+        p.http, p.time.sleep, p.RSS_WAITS = fake_http, lambda s: None, (1, 1)
+        try:
+            with self.assertRaises(RuntimeError):
+                p.headlines("NATION")
+        finally:
+            p.http, p.time.sleep, p.RSS_WAITS = old_http, old_sleep, old_waits
+
+
 if __name__ == "__main__":
     unittest.main()
