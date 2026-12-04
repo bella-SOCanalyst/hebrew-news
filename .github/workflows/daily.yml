@@ -61,4 +61,10 @@
              git add -A feed audio || true
              if git diff --cached --quiet; then echo "Нет изменений"; exit 0; fi
              git commit -m "Выпуск $(date -u +%F)"
-             git push
+             # Пока шёл запуск, в репозитории могли появиться другие коммиты (например, загрузка файлов
+             # через сайт): подтягиваем их и повторяем отправку, иначе выпуск пропадёт.
+             for i in 1 2 3 4; do
+               git pull --rebase origin main && git push && exit 0
+               echo "Не получилось отправить (попытка $i), повтор через 15 с"; sleep 15
+             done
+             exit 1
