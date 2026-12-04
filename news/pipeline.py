@@ -494,6 +494,14 @@ def prune_audio(day: dt.date) -> None:
             pass
 
 
+_T0 = time.time()
+
+
+def stamp(what: str) -> None:
+    """Сколько прошло с начала запуска — чтобы по логу было видно, на каком шаге уходит время."""
+    print(f"⏱ {int(time.time() - _T0) // 60} мин {int(time.time() - _T0) % 60} с — {what}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="дата выпуска YYYY-MM-DD (по умолчанию — сегодня по Израилю)")
@@ -528,12 +536,17 @@ def main(argv: list[str] | None = None) -> int:
         print("Не получилось ни одной новости.")
         return 1
 
-    add_nikud(items, NoNikud() if args.no_nikud else Nikud())
+    stamp(f"тексты готовы ({len(items)} шт.), загружаю модель никуда")
+    nikud = NoNikud() if args.no_nikud else Nikud()
+    stamp("модель никуда загружена, ставлю никуд")
+    add_nikud(items, nikud)
+    stamp("никуд поставлен, озвучиваю")
     if not args.no_audio and tts_key:
         add_audio(items, tts_key, day)
+    stamp("голос готов, записываю выпуск")
     write_feed(day, items)
     prune_audio(day)
-    print(f"Готово: {len(items)} новости за {day}.")
+    stamp(f"готово: {len(items)} новости за {day}")
     return 0
 
 
