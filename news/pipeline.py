@@ -48,6 +48,8 @@ AUDIO = ROOT / "audio"
 KEEP_DAYS = 7          # в latest.json — последние 7 дней
 AUDIO_KEEP_DAYS = 30   # MP3 старше месяца удаляются, чтобы репозиторий не рос бесконечно
 UA = "HebrewLearningNews/1.0 (personal learning app; github actions)"
+# Для RSS — «обычный» User-Agent: с самодельным Google чаще отвечает 503.
+RSS_UA = "Mozilla/5.0 (compatible; HebrewLearningNews/1.0; +https://github.com/bella-SOCanalyst/hebrew-news)"
 
 # Модель Gemini: можно задать переменной GEMINI_MODEL; иначе берём самую новую доступную «flash».
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")
@@ -106,6 +108,10 @@ def http(url: str, body: dict | None = None, timeout: int = 60, headers: dict | 
 
 # ---------------------------------------------------------------- 1. факты (только заголовки)
 
+# Google Новости с серверов GitHub иногда отвечают 503 («Sorry…») — это временный отказ: ждём и пробуем снова.
+RSS_WAITS = (20, 45, 90, 150, 240)
+
+
 def headlines(topic: str, limit: int = 12) -> list[dict]:
     """Заголовки Google Новостей (Израиль, иврит) по разделу. Это факты, тексты статей не берём."""
     urls = [
@@ -114,14 +120,18 @@ def headlines(topic: str, limit: int = 12) -> list[dict]:
             {"q": SEARCH[topic] + " when:1d", "hl": "he", "gl": "IL", "ceid": "IL:he"}),
     ]
     last: Exception | None = None
-    for url in urls:
-        try:
-            items = parse_rss(http(url).decode("utf-8"), limit)
-            if items:
-                return items
-        except Exception as e:
-            last = e
-            print(f"  заголовки: {e}", flush=True)
+    for attempt in range(len(RSS_WAITS) + 1):
+        for url in urls:
+            try:
+                items = parse_rss(http(url, headers={"User-Agent": RSS_UA}).decode("utf-8"), limit)
+                if items:
+                    return items
+            except Exception as e:  # noqa: BLE001
+                last = e
+                print(f"  заголовки: {str(e)[:160]}", flush=True)
+        if attempt < len(RSS_WAITS):
+            print(f"  заголовки не получены — повтор через {RSS_WAITS[attempt]} с", flush=True)
+            time.sleep(RSS_WAITS[attempt])
     if last:
         raise last
     return []
