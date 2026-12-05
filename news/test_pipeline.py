@@ -116,5 +116,46 @@ class HeadlinesRetryTest(unittest.TestCase):
             p.http, p.time.sleep, p.RSS_WAITS = old_http, old_sleep, old_waits
 
 
+class RepeatTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile, pathlib
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        (self.tmp / "archive").mkdir()
+        self.old_feed = p.FEED
+        p.FEED = self.tmp
+        item = {"title_ru": "Google открывает ИИ-агента", "title_plain": "גוגל פותחת סוכן בינה מלאכותית",
+                "sources": [{"title": "גוגל פותחת סוכן בינה מלאכותית לשימוש חופשי", "url": "https://news.google.com/rss/articles/AAA?oc=5"}]}
+        (self.tmp / "archive" / "2026-12-04.json").write_text(json.dumps({"items": [item]}, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self):
+        p.FEED = self.old_feed
+
+    def test_recent_items_exclude_the_day_itself_and_future(self):
+        self.assertEqual(len(p.recent_items(dt.date(2026, 12, 5))), 1)
+        self.assertEqual(len(p.recent_items(dt.date(2026, 12, 4))), 0)
+
+    def test_same_link_with_other_query_is_repeat(self):
+        recent = p.recent_items(dt.date(2026, 12, 5))
+        head = {"title": "משהו אחר לגמרי", "link": "https://news.google.com/rss/articles/AAA?oc=9"}
+        self.assertTrue(p.is_repeat(head, recent))
+
+    def test_same_story_other_outlet_is_repeat(self):
+        recent = p.recent_items(dt.date(2026, 12, 5))
+        head = {"title": "גוגל פותחת סוכן בינה מלאכותית חינם לכולם", "link": "https://x/other"}
+        self.assertTrue(p.is_repeat(head, recent))
+
+    def test_new_story_is_not_repeat(self):
+        recent = p.recent_items(dt.date(2026, 12, 5))
+        head = {"title": "קו רכבת חדש נפתח בצפון הארץ", "link": "https://x/new"}
+        self.assertFalse(p.is_repeat(head, recent))
+
+    def test_prompt_lists_recent_titles(self):
+        heads = [{"title": "כותרת", "source": "מקור", "link": "u", "related": []}]
+        text = p.prompt_for("Технологии", 1, heads, ["Google открывает ИИ-агента"])
+        self.assertIn("do NOT choose", text)
+        self.assertIn("Google открывает ИИ-агента", text)
+        self.assertNotIn("do NOT choose", p.prompt_for("Технологии", 1, heads))
+
+
 if __name__ == "__main__":
     unittest.main()
