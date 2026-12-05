@@ -45,7 +45,7 @@ from hebrew import audio_name, strip_nikud, words_plain  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 FEED = ROOT / "feed"
 AUDIO = ROOT / "audio"
-KEEP_DAYS = 7          # в latest.json — последние 7 дней
+KEEP_DAYS = 14         # в latest.json — последние 14 дней
 AUDIO_KEEP_DAYS = 30   # MP3 старше месяца удаляются, чтобы репозиторий не рос бесконечно
 UA = "HebrewLearningNews/1.0 (personal learning app; github actions)"
 # Для RSS — «обычный» User-Agent: с самодельным Google чаще отвечает 503.
@@ -137,6 +137,52 @@ def headlines(topic: str, limit: int = 12) -> list[dict]:
     return []
 
 
+# ---------------------------------------------------------------- повторы: не брать новость, которая уже выходила
+
+REPEAT_OVERLAP = 0.6   # доля общих слов заголовков, начиная с которой считаем, что это та же новость
+
+
+def _link_key(url: str) -> str:
+    """Ссылка без параметров: Google добавляет ?oc=5 и т. п., а сама статья та же."""
+    return (url or "").split("?")[0].strip()
+
+
+def _title_words(text: str) -> set[str]:
+    """Слова заголовка (3+ буквы, без никуда): так заголовки одной истории из разных изданий похожи."""
+    return set(re.findall(r"[א-ת]{3,}", strip_nikud(text or "")))
+
+
+def recent_items(day: dt.date, days: int = KEEP_DAYS) -> list[dict]:
+    """Выпуски последних [days] дней ДО указанной даты: ссылки и заголовки уже опубликованных новостей."""
+    out = []
+    for d in range(1, days + 1):
+        f = FEED / "archive" / f"{(day - dt.timedelta(days=d)).isoformat()}.json"
+        if not f.exists():
+            continue
+        try:
+            items = json.loads(f.read_text(encoding="utf-8"))["items"]
+        except (ValueError, KeyError):
+            continue
+        for it in items:
+            src = (it.get("sources") or [{}])[0]
+            out.append({"url": _link_key(src.get("url", "")), "title_he": src.get("title", "") + " " + it.get("title_plain", ""),
+                        "title_ru": it.get("title_ru", "")})
+    return out
+
+
+def is_repeat(head: dict, recent: list[dict]) -> bool:
+    """Заголовок — повтор, если ссылка уже была или слова заголовка почти те же, что у вышедшей новости."""
+    link = _link_key(head.get("link", ""))
+    words = _title_words(head.get("title", ""))
+    for r in recent:
+        if link and link == r["url"]:
+            return True
+        rw = _title_words(r["title_he"])
+        if len(words) >= 3 and rw and len(words & rw) / min(len(words), len(rw)) >= REPEAT_OVERLAP:
+            return True
+    return False
+
+
 def parse_rss(xml_text: str, limit: int = 12) -> list[dict]:
     root = ET.fromstring(xml_text)
     out = []
@@ -201,8 +247,13 @@ ARTICLE_SCHEMA = {
 }
 
 
-def prompt_for(category_ru: str, level: int, heads: list[dict]) -> str:
+def prompt_for(category_ru: str, level: int, heads: list[dict], avoid: list[str] | None = None) -> str:
     lv = LEVELS[level]
+    avoid_text = ""
+    if avoid:
+        avoid_text = ("\nStories already published in the last days — do NOT choose a headline about the same event "
+                      "or topic, even from another outlet or with other words:\n"
+                      + "\n".join(f"  - {a}" for a in avoid[:15]) + "\n")
     def head_line(i: int, h: dict) -> str:
         rel = "".join(f"\n     · {r}" for r in h.get("related", []))
         return f"{i}. {h['title']} ({h['source']}){rel}"
@@ -211,7 +262,7 @@ def prompt_for(category_ru: str, level: int, heads: list[dict]) -> str:
 
 Topic: {category_ru}. Today's Israeli headlines (facts only; lines with · are other outlets' headlines about the same story):
 {lines}
-
+{avoid_text}
 1. Choose ONE headline (chosen_index) that suits learners: prefer neutral or positive, everyday,
    understandable stories; avoid graphic violence, casualties, crime details and partisan politics.
 2. Write the story in YOUR OWN WORDS — do not reproduce any outlet's wording. Use only facts from the
@@ -402,12 +453,22 @@ def count_words(sentences: list[dict]) -> int:
     return sum(1 for s in sentences for t in s["plain"].split() if words_plain(t))
 
 
-def make_item(day: dt.date, key: str, cat_ru: str, topic: str, level: int, gemini_key: str) -> dict | None:
+def make_item(day: dt.date, key: str, cat_ru: str, topic: str, level: int, gemini_key: str,
+              recent: list[dict] | None = None) -> dict | None:
     heads = headlines(topic)
     if not heads:
         print(f"[{cat_ru}] нет заголовков", flush=True)
         return None
-    prompt = prompt_for(cat_ru, level, heads)
+    recent = recent or []
+    fresh = [h for h in heads if not is_repeat(h, recent)]
+    if len(fresh) < len(heads):
+        print(f"[{cat_ru}] уже выходили: {len(heads) - len(fresh)} из {len(heads)} заголовков — пропускаю", flush=True)
+    if fresh:
+        heads = fresh
+    else:
+        print(f"[{cat_ru}] все заголовки уже выходили — беру как есть", flush=True)
+    avoid = [r["title_ru"] for r in recent if r.get("title_ru")]
+    prompt = prompt_for(cat_ru, level, heads, avoid)
     art = gemini(gemini_key, prompt, ARTICLE_SCHEMA)
     # Модели часто пишут короче, чем просили: если меньше MIN_WORDS — один повтор с указанием длины.
     n = count_words([{"plain": clean_hebrew(s.get("he", ""))} for s in art.get("sentences", [])])
@@ -533,10 +594,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     lv = levels_for(day)
+    recent = recent_items(day)
     items = []
     for key, cat_ru, topic in CATEGORIES:
         try:
-            it = make_item(day, key, cat_ru, topic, lv[key], gemini_key)
+            it = make_item(day, key, cat_ru, topic, lv[key], gemini_key, recent)
             if it:
                 items.append(it)
                 print(f"[{cat_ru}] уровень {LEVELS[lv[key]]['name']}: {it['title_ru']}", flush=True)
